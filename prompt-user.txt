@@ -1,0 +1,1 @@
+每天早上自动做一次 make.fun 悬赏任务：选 token-radar-01（Build the best token launch radar，$1,325，10 个获奖名额，免费报名，截止 2026-12-14 18:00 CST），按任务规则写程序、做成果，本地实测，在 makefun record 录制下重建，跑官方检查和 grade-local 后提交。
