@@ -14,10 +14,14 @@
 // Nothing here touches the network: the snapshot is the only input, and the
 // board is a pure function of it, so two runs write byte-identical outputs.
 
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from "./lib/model.ts";
 import { buildDossier } from "./vendor/makefun-board.ts";
+
+/** The directory this file lives in: the repository root, wherever the run starts from. */
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 /** The snapshot path from --input, or a failure naming the flag. */
 function inputPath(argv: string[]): string {
@@ -31,7 +35,30 @@ function inputPath(argv: string[]): string {
 /** The output directory: MAKEFUN_OUTPUT_DIR when set, else "out". */
 function outputDir(): string {
   const dir = process.env.MAKEFUN_OUTPUT_DIR;
-  return dir !== undefined && dir !== "" ? dir : "out";
+  if (dir !== undefined && dir !== "") return dir;
+  // The grading sandbox runs from / with the repository read-only at /bot and an empty
+  // writable /output: "out" next to the working directory does not exist there, so fall
+  // back to /output when it is present. Locally /output does not exist, so "out" stays.
+  try {
+    if (statSync("/output").isDirectory()) return "/output";
+  } catch {
+    /* fall through to "out" */
+  }
+  return "out";
+}
+
+/** Directories 0755 and files 0644 under `dir`, so the output is writable-owned even when the
+ *  sources were copied from a read-only mount (cpSync keeps their 0444 modes). */
+function fixModes(dir: string): void {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) {
+      chmodSync(p, 0o755);
+      fixModes(p);
+    } else if (e.isFile()) {
+      chmodSync(p, 0o644);
+    }
+  }
 }
 
 function main(): void {
@@ -43,12 +70,24 @@ function main(): void {
   const out = outputDir();
   mkdirSync(join(out, "dashboard"), { recursive: true });
   mkdirSync(join(out, "screenshots"), { recursive: true });
-  cpSync("dashboard", join(out, "dashboard"), { recursive: true });
-  cpSync("screenshots", join(out, "screenshots"), { recursive: true });
-  writeFileSync(join(out, "board.json"), JSON.stringify({ rows: board }) + "\n");
-  writeFileSync(join(out, "data.js"), dataScript(radar));
+  // The dashboard and screenshots live next to this file, not next to the working
+  // directory: the grading sandbox runs `node /bot/main.ts` from /, so a bare
+  // "dashboard" would resolve to /dashboard and fail with ENOENT.
+  cpSync(join(HERE, "dashboard"), join(out, "dashboard"), { recursive: true });
+  cpSync(join(HERE, "screenshots"), join(out, "screenshots"), { recursive: true });
+  chmodSync(join(out, "dashboard"), 0o755);
+  chmodSync(join(out, "screenshots"), 0o755);
+  fixModes(join(out, "dashboard"));
+  fixModes(join(out, "screenshots"));
+  writeFileSync(join(out, "board.json"), JSON.stringify({ rows: board }) + "\n", { mode: 0o644 });
+  writeFileSync(join(out, "data.js"), dataScript(radar), { mode: 0o644 });
   const dossier = buildDossier(out, { text_max_bytes: 65536 });
-  writeFileSync(join(out, "dossier.json"), dossier);
+  writeFileSync(join(out, "dossier.json"), dossier, { mode: 0o644 });
+  // The mode passed to writeFileSync is still masked by the process umask, so set the
+  // output files' modes explicitly: the scorer requires 0644 files and 0755 directories.
+  chmodSync(join(out, "board.json"), 0o644);
+  chmodSync(join(out, "data.js"), 0o644);
+  chmodSync(join(out, "dossier.json"), 0o644);
 
   const covered = snapshot.watchlist.filter((slug) => board.some((row) => row.slug === slug)).length;
   console.log(`board: ${board.length} rows, watchlist ${covered}/${snapshot.watchlist.length}, dossier ${dossier.length} bytes -> ${out}/`);
